@@ -1,6 +1,16 @@
 (function (root) {
   'use strict';
   const roles = { owner:'专业负责人', college:'学院审核人', office:'教务管理员', teacher:'课程负责人 / 教师', admin:'系统管理员', student:'学生' };
+  const demoAccounts = Object.keys(roles).map(role => ({username:role, role, name:roles[role]}));
+  const demoPassword = 'demo2026';
+  // Public sample accounts for the static demonstration.
+  class AuthService {
+    static account(username) { return demoAccounts.find(account => account.username===username) || null; }
+    static login(username,password) {
+      const account=this.account(String(username).trim().toLowerCase());
+      return account && password===demoPassword ? account : null;
+    }
+  }
   const states = { DRAFT:'草稿', SUBMITTED:'已提交', COLLEGE_REVIEWING:'学院审核中', TEACHING_REVIEWING:'教务复核中', APPROVED:'已批准', PUBLISHED:'已发布', RETURNED:'已退回', ARCHIVED:'已归档', DISABLED:'已停用' };
   const categories = ['公共基础','专业基础','专业核心','实践教学'];
   const majors = ['软件工程','计算机科学与技术','数据科学与大数据技术'];
@@ -35,20 +45,57 @@
       return issues;
     }
     static validate(plan,limits=rules) {
-      const issues=[], stats={total:0,hours:0,required:0,elective:0,byCategory:Object.fromEntries(categories.map(c=>[c,0]))}, codes=new Set();
+      const {issues,stats}=PlanStatisticsService.calculate(plan);
+      if (stats.total<limits.min || stats.total>limits.max) issues.push(`总学分为 ${stats.total}，要求 ${limits.min}–${limits.max} 学分（演示规则）`);
+      if (stats.byCategory['专业核心']<limits.core) issues.push(`专业核心课程至少 ${limits.core} 学分（演示规则）`);
+      if (!stats.indicators) issues.push('请至少添加一个毕业要求指标点');
+      stats.uncovered.forEach(i=>issues.push(`${i.code} ${i.name}：未关联支撑课程`));
+      return {issues,stats};
+    }
+  }
+  class PlanStatisticsService {
+    static calculate(plan) {
+      const issues=[], codes=new Set(), validCodes=new Set();
+      const stats={total:0,hours:0,required:0,elective:0,courses:0,
+        byCategory:Object.fromEntries(categories.map(c=>[c,0])),
+        byTerm:Array.from({length:8},(_,index)=>({term:index+1,credits:0,hours:0,courses:0})),
+        indicators:plan.indicators.length,covered:0,uncovered:[]};
       for (const c of plan.courses) {
-        const errors=this.row(c);
+        const errors=ValidationService.row(c);
         if (codes.has(c.code)) errors.push('课程代码重复');
         codes.add(c.code);
         if (errors.length) { issues.push(...errors.map(e=>`${c.code || '未命名课程'}：${e}`)); continue; }
         stats.total+=c.credits;stats.hours+=c.hours;stats.byCategory[c.category]+=c.credits;
         stats[c.type==='必修'?'required':'elective']+=c.credits;
+        stats.courses++;
+        validCodes.add(c.code);
+        const term=stats.byTerm[c.term-1];
+        term.credits+=c.credits; term.hours+=c.hours; term.courses++;
       }
-      if (stats.total<limits.min || stats.total>limits.max) issues.push(`总学分为 ${stats.total}，要求 ${limits.min}–${limits.max} 学分（演示规则）`);
-      if (stats.byCategory['专业核心']<limits.core) issues.push(`专业核心课程至少 ${limits.core} 学分（演示规则）`);
-      if (!plan.indicators.length) issues.push('请至少添加一个毕业要求指标点');
-      plan.indicators.forEach(i=>{if(!plan.courses.some(c=>['H','M','L'].includes(plan.supports[i.id]?.[c.code]))) issues.push(`${i.code} ${i.name}：未关联支撑课程`);});
+      stats.uncovered=plan.indicators.filter(i=>!
+        Object.entries(plan.supports[i.id] ?? {}).some(([code,level])=>validCodes.has(code) && ['H','M','L'].includes(level))
+      );
+      stats.covered=stats.indicators-stats.uncovered.length;
       return {issues,stats};
+    }
+    static summarize(plans) {
+      const rows=plans.map(plan=>({plan,...ValidationService.validate(plan)}));
+      const byStatus=Object.fromEntries(Object.keys(states).map(s=>[s,0]));
+      const byMajor=Object.fromEntries(majors.map(m=>[m,0]));
+      const byCategory=Object.fromEntries(categories.map(c=>[c,0]));
+      const byTerm=Array.from({length:8},(_,index)=>({term:index+1,credits:0,hours:0,courses:0}));
+      const result={rows,byStatus,byMajor,byCategory,byTerm,total:0,hours:0,required:0,elective:0,courses:0,indicators:0,covered:0,passed:0};
+      for (const {plan,stats,issues} of rows) {
+        byStatus[plan.status]++;
+        byMajor[plan.major]=(byMajor[plan.major]||0)+1;
+        for (const key of ['total','hours','required','elective','courses','indicators','covered']) result[key]+=stats[key];
+        for (const key of categories) byCategory[key]+=stats.byCategory[key];
+        stats.byTerm.forEach((term,index)=>{
+          for (const key of ['credits','hours','courses']) byTerm[index][key]+=term[key];
+        });
+        if (!issues.length) result.passed++;
+      }
+      return result;
     }
   }
   class ApprovalService {
@@ -111,5 +158,5 @@
     ApprovalService.record(db,draft,'owner','创建草稿');
     return db;
   }
-  root.TPMS={roles,states,categories,majors,rules,fields,headers,fromRow,uid,active,PlanVersion,ValidationService,ApprovalService,CourseImportService,seed};
+  root.TPMS={roles,demoAccounts,demoPassword,AuthService,states,categories,majors,rules,fields,headers,fromRow,uid,active,PlanVersion,ValidationService,PlanStatisticsService,ApprovalService,CourseImportService,seed};
 })(globalThis);
