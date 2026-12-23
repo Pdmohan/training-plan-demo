@@ -42,6 +42,7 @@
       if (!Number.isFinite(c.credits) || c.credits<0.5 || c.credits>10 || !Number.isInteger(c.credits*2)) issues.push('学分须为 0.5–10，步长 0.5');
       if (!Number.isInteger(c.hours) || c.hours<1 || c.hours>300) issues.push('学时须为 1–300 的整数');
       if (!['必修','选修'].includes(c.type)) issues.push('修读性质须为必修或选修');
+      if (c.prerequisite!=null && (typeof c.prerequisite!=='string'||c.prerequisite.length>150)) issues.push('先修要求最多 150 字');
       return issues;
     }
     static validate(plan,limits=rules) {
@@ -81,7 +82,7 @@
     static summarize(plans) {
       const rows=plans.map(plan=>({plan,...ValidationService.validate(plan)}));
       const byStatus=Object.fromEntries(Object.keys(states).map(s=>[s,0]));
-      const byMajor=Object.fromEntries(majors.map(m=>[m,0]));
+      const byMajor=Object.fromEntries([...new Set([...majors,...plans.map(plan=>plan.major)])].map(m=>[m,0]));
       const byCategory=Object.fromEntries(categories.map(c=>[c,0]));
       const byTerm=Array.from({length:8},(_,index)=>({term:index+1,credits:0,hours:0,courses:0}));
       const result={rows,byStatus,byMajor,byCategory,byTerm,total:0,hours:0,required:0,elective:0,courses:0,indicators:0,covered:0,passed:0};
@@ -107,17 +108,17 @@
       };
       return set[role]?.[plan.status] || [];
     }
-    static apply(db,plan,role,op,note='') {
+    static apply(db,plan,role,op,note='',actor) {
       const item=this.actions(plan,role).find(([key])=>key===op);
       if (!item) throw Error('当前角色或状态不允许此操作');
       if (op==='return' && !note.trim()) throw Error('请填写退回原因');
       if (op==='submit' && ValidationService.validate(plan).issues.length) throw Error('存在校验问题，修正后才能提交');
       const next={submit:'SUBMITTED',start:'COLLEGE_REVIEWING',pass:plan.status==='COLLEGE_REVIEWING' && db.secondReview?'TEACHING_REVIEWING':'APPROVED',return:'RETURNED',reopen:'DRAFT',publish:'PUBLISHED',archive:'ARCHIVED',disable:'DISABLED'}[op];
-      if (op==='publish') db.plans.filter(p=>p.id!==plan.id && p.major===plan.major && p.year===plan.year && p.status==='PUBLISHED').forEach(p=>this.record(db,p,role,'被新版替换，自动归档','ARCHIVED',`新版本 V${plan.version}.0`));
-      this.record(db,plan,role,item[1],next,note);
+      if (op==='publish') db.plans.filter(p=>p.id!==plan.id && p.major===plan.major && p.year===plan.year && p.status==='PUBLISHED').forEach(p=>this.record(db,p,role,'被新版替换，自动归档','ARCHIVED',`新版本 V${plan.version}.0`,actor));
+      this.record(db,plan,role,item[1],next,note,actor);
     }
-    static record(db,plan,role,action,next=plan.status,note='') {
-      const event={at:new Date().toISOString(),role,action,from:plan.status,to:next,note,ref:`${plan.major} · ${plan.year}级 · V${plan.version}.0`};
+    static record(db,plan,role,action,next=plan.status,note='',actor) {
+      const event={at:new Date().toISOString(),role,actor,planId:plan.id,action,from:plan.status,to:next,note,ref:`${plan.major} · ${plan.year}级 · V${plan.version}.0`};
       plan.status=next;plan.history.unshift(event);db.audit.unshift(event);
     }
   }
@@ -136,10 +137,22 @@
         else field+=ch;
       }
       if(quoted) throw Error('CSV 引号未闭合');flush();
-      if(rows[0]?.join(',')!==headers.join(',')) throw Error('表头与模板不一致，请下载演示模板');
+      return this.validateRows(rows,existing);
+    }
+    static validateRows(rows,existing) {
+      const baseWidth=headers.length, fullHeaders=[...headers,'先修要求'];
+      const withPrerequisite=rows[0]?.join(',')===fullHeaders.join(',');
+      if(!withPrerequisite&&rows[0]?.join(',')!==headers.join(',')) throw Error('表头与模板不一致，请下载模板');
       if(rows.length<2 || rows.length>201) throw Error('请提供 1–200 行课程');
       const codes=new Set(existing.map(c=>c.code));
-      return rows.slice(1).map((r,i)=>{const course=fromRow(r), errors=r.length!==fields.length?['列数不正确']:ValidationService.row(course);if(codes.has(course.code)) errors.push('课程代码已存在或文件中重复');codes.add(course.code);return {row:i+2,course,errors};});
+      return rows.slice(1).map((values,index)=>{
+        const r=Array.from(values,value=>String(value??'').trim());
+        const course={...fromRow(r),prerequisite:withPrerequisite?r[baseWidth]:''};
+        const errors=r.length!==(withPrerequisite?baseWidth+1:baseWidth)?['列数不正确']:ValidationService.row(course);
+        if(codes.has(course.code)) errors.push('课程代码已存在或文件中重复');
+        codes.add(course.code);
+        return {row:index+2,course,errors};
+      });
     }
     static csv(rows) { return '\uFEFF'+rows.map(r=>r.map(v=>{const t=String(v??'');return '"'+(/^[\s]*[=+\-@\t\r]/.test(t)?"'"+t:t).replaceAll('"','""')+'"';}).join(',')).join('\r\n'); }
   }

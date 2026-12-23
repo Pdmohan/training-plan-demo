@@ -1,8 +1,49 @@
 const {test}=require('node:test');
 const a=require('node:assert/strict');
 require('./domain.js');
+require('./workspace.js');
 const {seed,PlanVersion,ApprovalService:S,ValidationService:V,CourseImportService:I,headers}=TPMS;
 const {AuthService,PlanStatisticsService}=TPMS;
+const {Workspace:W}=TPMS;
+
+test('existing plans migrate and account scope controls lists and drafts',()=>{
+ const db=W.migrate(seed()), admin=W.lookup(db,'admin');
+ const major=db.majors[0];
+ W.saveAccount(db,admin,null,{username:'new_owner',name:'负责人',role:'owner',majorId:major.id,enabled:true});
+ const user=W.login(db,'new_owner','demo2026');
+ a.equal(W.visible(db,user,db.plans[0]),true);
+ a.equal(W.visible(db,user,db.plans[1]),false);
+ a.equal(W.draftWrite(db,user,db.plans[2]),false);
+ a.throws(()=>W.deleteMajor(db,admin,major.id),/关联/);
+ W.saveAccount(db,admin,user.username,{...user,enabled:false});
+ a.equal(W.login(db,user.username,'demo2026'),null);
+});
+
+test('course library copies into a draft and compares course changes by code',()=>{
+ const db=W.migrate(seed()), [draft,,published]=db.plans;
+ W.addCatalogCourse(db,W.lookup(db,'owner'),draft,'SE410',7);
+ const reference=db.catalog.find(course=>course.code==='SE410');
+ W.saveCourse(db,W.lookup(db,'teacher'),reference.code,{...reference,credits:3});
+ draft.courses[2].term=4;
+ draft.courses.splice(3,1);
+ const diff=W.compareVersions(published,draft);
+ a.deepEqual(diff.added.map(course=>[course.code,course.credits,course.term]),[['SE410',2,7]]);
+ a.deepEqual(diff.removed.map(course=>course.code),['SE202']);
+ a.deepEqual(diff.changed.map(item=>[item.code,item.changes]),[['SE201',['term']]]);
+ a.equal(diff.baseStats.total,diff.targetStats.total);
+});
+
+test('approval workbench moves a handled item to the next role',()=>{
+ const db=W.migrate(seed()), [plan]=db.plans;
+ const college=W.lookup(db,'college'), office=W.lookup(db,'office');
+ S.apply(db,plan,'owner','submit','','owner');
+ a.ok(W.workbench(db,college).pending.includes(plan));
+ S.apply(db,plan,'college','start','','college');
+ S.apply(db,plan,'college','pass','','college');
+ a.equal(W.workbench(db,college).pending.includes(plan),false);
+ a.equal(W.workbench(db,college).handled.filter(item=>item.plan===plan).length,2);
+ a.ok(W.workbench(db,office).pending.includes(plan));
+});
 
 test('demo login resolves the account role only for matching credentials',()=>{
  a.equal(AuthService.login(' OWNER ','demo2026').role,'owner');
