@@ -46,13 +46,29 @@ select:disabled{cursor:not-allowed;opacity:.55}
 #statistics-filters label{min-width:120px}
 .pie-layout{display:grid;grid-template-columns:clamp(90px,28%,154px) minmax(0,1fr);gap:clamp(10px,2vw,25px);align-items:center;min-height:152px;padding:5px 0}
 .pie-layout + .panel-head{margin-top:16px}
-.pie{aspect-ratio:1;border-radius:50%;box-shadow:inset 0 0 0 1px #26154819}
-.pie-legend{list-style:none;margin:0;padding:0;display:grid;gap:9px;font-size:.82rem;font-variant-numeric:tabular-nums}
-.pie-legend li{display:grid;grid-template-columns:9px minmax(0,1fr) auto auto;align-items:center;gap:7px}
+.pie-plot{position:relative;min-width:0}
+.pie{position:relative;aspect-ratio:1;border-radius:50%;overflow:hidden;background:#f0ebfa;cursor:pointer;box-shadow:inset 0 0 0 1px #26154819}
+.pie::before,.pie::after{content:'';position:absolute;inset:0;pointer-events:none}
+.pie::before{background:var(--pie-colors)}
+.pie::after{background:conic-gradient(#fff9 0deg var(--slice-start,0deg),transparent var(--slice-start,0deg) var(--slice-end,360deg),#fff9 var(--slice-end,360deg) 360deg);opacity:0;transition:opacity .15s ease}
+.pie-active .pie::after{opacity:1}
+.pie-tooltip{position:absolute;z-index:1;bottom:8px;left:50%;transform:translateX(-35%);width:max-content;max-width:min(185px,52vw);padding:6px 10px;border:1px solid #ddd4f4;border-radius:9px;background:#fff;color:#2d2142;box-shadow:0 4px 16px #29174e33;pointer-events:none;font-size:.8rem;overflow-wrap:anywhere}
+.pie-tooltip b,.pie-tooltip span{display:block}
+.pie-tooltip span{font-variant-numeric:tabular-nums;color:var(--accent)}
+.pie-legend{list-style:none;margin:0;padding:0;display:grid;gap:2px;font-size:.82rem;font-variant-numeric:tabular-nums}
+.pie-item{display:grid;width:100%;grid-template-columns:9px minmax(0,1fr) auto auto;align-items:center;gap:7px;padding:5px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;text-align:left}
+.pie-item.is-active{background:#f0eafa}
+.pie-item-empty{color:var(--muted)}
 .pie-legend i{height:9px;border-radius:50%}
 .pie-legend span{overflow-wrap:anywhere}
 .pie-legend b,.pie-legend strong{white-space:nowrap}
 .pie-legend strong{text-align:right;min-width:36px;color:var(--accent)}
+@property --pie-reveal{syntax:'<angle>';inherits:false;initial-value:360deg}
+@keyframes pie-reveal{from{--pie-reveal:0deg}to{--pie-reveal:360deg}}
+@media(prefers-reduced-motion:no-preference){
+  .pie::before{mask-image:conic-gradient(#000 0deg var(--pie-reveal,360deg),transparent var(--pie-reveal,360deg) 360deg);animation:pie-reveal .55s cubic-bezier(.2,.7,.2,1) both}
+}
+@media(prefers-reduced-motion:reduce){.pie::after{transition:none}}
 .wrap-cell{white-space:normal;min-width:145px;overflow-wrap:anywhere}
 .export-menu{position:relative}
 .export-menu summary::-webkit-details-marker{display:none}

@@ -118,6 +118,7 @@ function render(){
    <div class="breadcrumb"><span>工作空间</span><span aria-hidden="true">/</span><strong>${esc(section)}</strong></div>
    <div class="role"><span class="role-icon">${icon('user')}</span><strong>${esc(account.name)}</strong>${account.name!==roles[role]?`<small class="user-role">${roles[role]}</small>`:''}${button('logout',icon('logout')+'退出','account-logout')}</div>
   </header><main class="content" id="main-content" tabindex="-1">${views[page]()}</main></div></div>`;
+ app.querySelectorAll('.pie-layout').forEach(enablePieInteraction);
 }
 const attrs=id=>`data-id="${esc(id)}"`;
 const pageHeading=(title,description,actions='')=>`<section class="heading"><div><h1>${title}</h1><p class="muted">${description}</p></div>${actions}</section>`;
@@ -221,17 +222,76 @@ function plansPage(){
 }
 const percent=(value,total)=>total?Math.round(value/total*100)+'%':'—';
 const coverage=stats=>stats.covered + '/' + stats.indicators;
-function pie(items,unit){
+function pie(items,unit,showZero=true){
  const colors=['#6848d0','#24a392','#e7a042','#5480dc','#d75f91','#8770b6','#61a8c5','#8d974b','#bd705a'];
  const total=items.reduce((sum,[,value])=>sum+value,0);
  if (!total) return empty('暂无统计数据');
- let offset=0;
+ let cumulative=0;
  const slices=items.map(([label,value],index)=>{
-   const from=offset; offset+=value/total*100;
-   return {label,value,color:colors[index%colors.length],from,to:offset};
+   const from=cumulative/total*360;
+   cumulative+=value;
+   return {label,value,color:colors[index%colors.length],from,to:cumulative/total*360,
+     share:(value/total*100).toLocaleString('zh-CN',{maximumFractionDigits:1})+'%'};
+ }).filter(slice=>showZero||slice.value>0);
+ const gradient=slices.filter(slice=>slice.value>0).map(slice=>`${slice.color} ${slice.from}deg ${slice.to}deg`).join(',');
+ const summary=slices.map(slice=>`${slice.label} ${slice.value} ${unit} · ${slice.share}`);
+ const legend=slices.map(({label,value,color,from,to,share},index)=>{
+   const content=`<i aria-hidden="true" style="background:${color}"></i><span>${esc(label)}</span><b>${value} <small>${unit}</small></b><strong>${share}</strong>`;
+   return `<li>${value>0?`<button type="button" class="pie-item" data-start="${from}" data-end="${to}" data-label="${esc(label)}" data-value="${value} ${unit} · ${share}" aria-label="${esc(summary[index])}" aria-pressed="false">${content}</button>`:`<span class="pie-item pie-item-empty">${content}</span>`}</li>`;
+ }).join('');
+ return `<div class="pie-layout"><div class="pie-plot">
+   <div class="pie" role="img" aria-label="${esc(summary.join('；'))}" style="--pie-colors:conic-gradient(${gradient})"></div>
+   <div class="pie-tooltip" aria-hidden="true" hidden><b></b><span></span></div>
+ </div><ul class="pie-legend">${legend}</ul></div>`;
+}
+
+function enablePieInteraction(chart){
+ const pie=chart.querySelector('.pie');
+ const tooltip=chart.querySelector('.pie-tooltip');
+ const buttons=[...chart.querySelectorAll('button.pie-item')];
+ let selected=null;
+
+ function highlight(slice){
+   chart.classList.toggle('pie-active',!!slice);
+   tooltip.hidden=!slice;
+   for (const button of buttons) button.classList.toggle('is-active',button===slice);
+   if (!slice) return;
+   pie.style.setProperty('--slice-start',slice.dataset.start+'deg');
+   pie.style.setProperty('--slice-end',slice.dataset.end+'deg');
+   tooltip.querySelector('b').textContent=slice.dataset.label;
+   tooltip.querySelector('span').textContent=slice.dataset.value;
+ }
+
+ function select(slice){
+   selected=selected===slice?null:slice;
+   for (const button of buttons) button.setAttribute('aria-pressed',String(button===selected));
+   highlight(selected);
+ }
+
+ function sliceAt(event){
+   const bounds=pie.getBoundingClientRect();
+   const x=event.clientX-bounds.left-bounds.width/2;
+   const y=event.clientY-bounds.top-bounds.height/2;
+   if (Math.hypot(x,y)>bounds.width/2) return null;
+   const angle=(Math.atan2(x,-y)*180/Math.PI+360)%360;
+   return buttons.find(button=>angle>=Number(button.dataset.start)&&angle<Number(button.dataset.end))??null;
+ }
+
+ pie.addEventListener('pointermove',event=>{
+   if (event.pointerType==='mouse'||event.pointerType==='pen') highlight(sliceAt(event)??selected);
  });
- const gradient=slices.filter(slice=>slice.value>0).map(slice=>`${slice.color} ${slice.from}% ${slice.to}%`).join(',');
- return `<div class="pie-layout"><div class="pie" role="img" aria-label="${esc(slices.map(slice=>slice.label+' '+slice.value+' '+unit+' '+percent(slice.value,total)).join('；'))}" style="background:conic-gradient(${gradient})"></div><ul class="pie-legend">${slices.map(slice=>`<li><i style="background:${slice.color}"></i><span>${esc(slice.label)}</span><b>${slice.value} <small>${unit}</small></b><strong>${percent(slice.value,total)}</strong></li>`).join('')}</ul></div>`;
+ pie.addEventListener('pointerleave',()=>highlight(selected));
+ pie.addEventListener('click',event=>select(sliceAt(event)));
+ for (const button of buttons) {
+   button.addEventListener('pointerenter',event=>{if(event.pointerType!=='touch') highlight(button);});
+   button.addEventListener('pointerleave',()=>highlight(button.matches(':focus-visible')?button:selected));
+   button.addEventListener('focus',()=>highlight(button));
+   button.addEventListener('blur',()=>highlight(selected));
+   button.addEventListener('click',()=>select(button));
+ }
+ chart.addEventListener('keydown',event=>{
+   if (event.key==='Escape') select(null);
+ });
 }
 function termChart(terms){
  const max=Math.max(1,...terms.map(term=>term.credits));
@@ -248,13 +308,13 @@ function statisticsPage(){
    ${field('年级',select('year',option('','全部年级',statsFilter.year)+years.map(y=>option(y,y+' 级',statsFilter.year)).join(''),'年级'))}
    ${field('状态',select('status',option('','全部状态',statsFilter.status)+Object.entries(states).map(([key,label])=>option(key,label,statsFilter.status)).join(''),'状态'))}
    <div class="actions statistics-filter-actions"><button class="btn primary">应用筛选</button>${button('clear-statistics','重置')}</div></form>`;
- return `<section class="heading"><div><h1>统计总览</h1><p class="muted">按专业、适用年级和状态查看方案版本及学分分布。</p></div></section>
+ return `<section class="heading"><div><h1>统计总览</h1><p class="muted">按专业、适用年级和状态筛选。悬停或轻点饼图查看数量和占比。</p></div></section>
  ${panel(head('统计范围')+filters)}
  ${metrics([['方案版本',filtered.length,'plans','当前筛选范围'],['有效课程项',result.courses,'draft','逐版本累计'],['校验通过',result.passed,'check','按演示规则'],['指标点覆盖率',percent(result.covered,result.indicators),'statistics',coverage(result)+' 个指标点']])}
  ${!filtered.length?panel(empty('没有符合条件的方案版本，请调整筛选。')):`
  <div class="grid-two">
-   ${panel(head('方案状态分布')+pie(Object.entries(result.byStatus).filter(([,n])=>n>0).map(([key,n])=>[states[key],n]),'版'))}
-   ${panel(head('专业分布')+pie(Object.entries(result.byMajor).filter(([,n])=>n>0),'版'))}
+   ${panel(head('方案状态分布')+pie(Object.entries(result.byStatus).map(([key,n])=>[states[key],n]),'版',false))}
+   ${panel(head('专业分布')+pie(scopedMajors().map(major=>[major,result.byMajor[major]??0]),'版',false))}
    ${panel(head('课程类别学分',`<small>合计 ${result.total} 学分</small>`)+pie(Object.entries(result.byCategory),'学分'))}
    ${panel(head('各学期学分')+termChart(result.byTerm))}
  </div>
